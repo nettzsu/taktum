@@ -1,43 +1,52 @@
 use std::f32::consts::TAU;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::thread;
-use std::time::{Duration, Instant};
-
-use rodio::DeviceSinkBuilder;
-use rodio::buffer::SamplesBuffer;
 
 use clap::Parser;
+use rodio::{DeviceSinkBuilder, Source, buffer::SamplesBuffer};
 
+const SAMPLE_RATE: u32 = 48_000;
+const CLICK_DURATION: f32 = 0.03;
+const AMPLITUDE: f32 = 0.2;
+
+/// A lightweight terminal metronome
 #[derive(Parser)]
 struct Args {
     /// Tempo in beats per minute
-    #[arg(
-        short = 't',
-        long = "tempo",
-        default_value_t = 120,
-        value_parser = clap::value_parser!(u32).range(1..=400)
-    )]
+    #[arg(short = 't', long = "tempo", default_value_t = 120,
+        value_parser = clap::value_parser!(u32).range(1..=400))]
     bpm: u32,
 
     /// Number of beats per measure
-    #[arg(
-        short = 'b',
-        long = "beats",
-        default_value_t = 4,
-        value_parser = clap::value_parser!(u32).range(1..=32)
-    )]
+    #[arg(short = 'b', long = "beats", default_value_t = 4,
+        value_parser = clap::value_parser!(u32).range(1..=32))]
     n_beats: u32,
 }
 
-fn generate_sine(frequency: f32, amplitude: f32, duration: f32, sample_rate: u32) -> Vec<f32> {
-    let n_samples = (duration * sample_rate as f32).round() as usize;
-    let mut samples = Vec::with_capacity(n_samples);
+fn generate_sine(frequency: f32) -> Vec<f32> {
+    let n_samples = (CLICK_DURATION * SAMPLE_RATE as f32).round() as usize;
+    (0..n_samples)
+        .map(|n| {
+            let t = n as f32 / SAMPLE_RATE as f32;
+            // Short fade-in and fade-out prevent discontinuities.
+            let envelope = (t / 0.002).min(1.0)
+                * ((n_samples - 1 - n) as f32 / (0.005 * SAMPLE_RATE as f32)).min(1.0);
+            AMPLITUDE * envelope * (TAU * frequency * t).sin()
+        })
+        .collect()
+}
 
-    for n in 0..n_samples {
-        let t = n as f32 / sample_rate as f32;
-        let sample = amplitude * (TAU * frequency * t).sin();
+fn generate_measure(bpm: u32, beats: u32) -> Vec<f32> {
+    let frames_per_beat = 60.0 * SAMPLE_RATE as f64 / bpm as f64;
+    let measure_len = (frames_per_beat * beats as f64).round() as usize;
+    let mut samples = vec![0.0; measure_len];
+    let tick = generate_sine(880.0);
+    let tock = generate_sine(440.0);
 
-        samples.push(sample);
+    for beat in 0..beats {
+        let start = (frames_per_beat * beat as f64).round() as usize;
+        let click = if beat == 0 { &tick } else { &tock };
+        samples[start..start + click.len()].copy_from_slice(click);
     }
 
     samples
@@ -45,36 +54,22 @@ fn generate_sine(frequency: f32, amplitude: f32, duration: f32, sample_rate: u32
 
 fn main() {
     let args = Args::parse();
-    let bpm = args.bpm;
-    let interval = Duration::from_secs_f64(60.0 / bpm as f64);
-    let beats_per_measure = args.n_beats;
-    let mut beat = 0;
-
+    let samples = generate_measure(args.bpm, args.n_beats);
     let stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
+    let sound = SamplesBuffer::new(
+        NonZeroU16::new(1).unwrap(),
+        NonZeroU32::new(SAMPLE_RATE).unwrap(),
+        samples,
+    );
 
-    let mut next_tick = Instant::now();
+    stream.mixer().add(sound.repeat_infinite());
+    println!(
+        "{} BPM | {} beats per measure | Ctrl+C to stop",
+        args.bpm, args.n_beats
+    );
 
+    // Keep the audio stream alive; playback timing is controlled by audio samples.
     loop {
-        let (frequency, label) = if beat == 0 {
-            (880.0, "Tick")
-        } else {
-            (440.0, "Tock")
-        };
-
-        let samples = generate_sine(frequency, 0.2, 0.03, 48000);
-
-        let sound = SamplesBuffer::new(
-            NonZeroU16::new(1).unwrap(),
-            NonZeroU32::new(48000).unwrap(),
-            samples,
-        );
-
-        println!("{label}");
-        stream.mixer().add(sound);
-
-        beat = (beat + 1) % beats_per_measure;
-
-        next_tick += interval;
-        thread::sleep(next_tick.saturating_duration_since(Instant::now()));
+        thread::park();
     }
 }
