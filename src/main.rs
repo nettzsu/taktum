@@ -1,8 +1,10 @@
+use std::f32::consts::TAU;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rodio::DeviceSinkBuilder;
-use rodio::source::{SineWave, Source};
+use rodio::buffer::SamplesBuffer;
 
 use clap::Parser;
 
@@ -27,6 +29,20 @@ struct Args {
     n_beats: u32,
 }
 
+fn generate_sine(frequency: f32, amplitude: f32, duration: f32, sample_rate: u32) -> Vec<f32> {
+    let n_samples = (duration * sample_rate as f32).round() as usize;
+    let mut samples = Vec::with_capacity(n_samples);
+
+    for n in 0..n_samples {
+        let t = n as f32 / sample_rate as f32;
+        let sample = amplitude * (TAU * frequency * t).sin();
+
+        samples.push(sample);
+    }
+
+    samples
+}
+
 fn main() {
     let args = Args::parse();
     let bpm = args.bpm;
@@ -45,9 +61,13 @@ fn main() {
             (440.0, "Tock")
         };
 
-        let sound = SineWave::new(frequency)
-            .take_duration(Duration::from_millis(30))
-            .amplify(0.2);
+        let samples = generate_sine(frequency, 0.2, 0.03, 48000);
+
+        let sound = SamplesBuffer::new(
+            NonZeroU16::new(1).unwrap(),
+            NonZeroU32::new(48000).unwrap(),
+            samples,
+        );
 
         println!("{label}");
         stream.mixer().add(sound);
