@@ -1,14 +1,37 @@
 use std::thread;
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rodio::DeviceSinkBuilder;
 use rodio::source::{SineWave, Source};
 
+use clap::Parser;
+
+#[derive(Parser)]
+struct Args {
+    /// Tempo in beats per minute
+    #[arg(
+        short = 't',
+        long = "tempo",
+        default_value_t = 120,
+        value_parser = clap::value_parser!(u32).range(1..=400)
+    )]
+    bpm: u32,
+
+    /// Number of beats per measure
+    #[arg(
+        short = 'b',
+        long = "beats",
+        default_value_t = 4,
+        value_parser = clap::value_parser!(u32).range(1..=32)
+    )]
+    n_beats: u32,
+}
+
 fn main() {
-    let bpm = 120;
+    let args = Args::parse();
+    let bpm = args.bpm;
     let interval = Duration::from_secs_f64(60.0 / bpm as f64);
-    let beats_per_measure = 4;
+    let beats_per_measure = args.n_beats;
     let mut beat = 0;
 
     let stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
