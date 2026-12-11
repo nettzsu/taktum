@@ -1,5 +1,5 @@
 {
-  description = "Rust development environment";
+  description = "A lightweight terminal metronome written in Rust";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -11,6 +11,20 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in
     {
+      packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
+        pname = "taktum";
+        version = "0.1.0";
+        src = ./.;
+        cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = with pkgs; [
+          pkg-config
+        ];
+        buildInputs = with pkgs; [
+          alsa-lib
+        ];
+        meta.mainProgram = "taktum";
+      };
+
       devShells.${system}.default = pkgs.mkShell {
 	strictDeps = true;
         nativeBuildInputs = with pkgs; [
