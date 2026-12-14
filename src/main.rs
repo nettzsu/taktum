@@ -207,7 +207,8 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, player: &Player) -> io::Re
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
-    let stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
+    let mut stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
+    stream.log_on_drop(false);
     let player = Player::connect_new(stream.mixer());
     let mut app = App::new(args.bpm, args.n_beats);
     let mut terminal = ratatui::init();
