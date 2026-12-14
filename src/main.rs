@@ -1,11 +1,18 @@
 use std::f32::consts::TAU;
+use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
-use rodio::{DeviceSinkBuilder, Source, buffer::SamplesBuffer};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    DefaultTerminal, Frame,
+    layout::{Alignment, Constraint, Layout},
+    style::{Modifier, Style},
+    widgets::{Block, Borders, Paragraph},
+};
+use rodio::{DeviceSinkBuilder, Player, Source, buffer::SamplesBuffer};
 
-// Constants that define characteristics of a sound
 const SAMPLE_RATE: u32 = 48_000;
 const CLICK_DURATION: f32 = 0.04;
 const AMPLITUDE: f32 = 0.7;
@@ -31,7 +38,6 @@ fn generate_sine(frequency: f32) -> Vec<f32> {
     (0..n_samples)
         .map(|n| {
             let t = n as f32 / SAMPLE_RATE as f32;
-            // Short fade-in and fade-out prevent discontinuities.
             let envelope = (t / FADE_IN).min(1.0)
                 * ((n_samples - 1 - n) as f32 / (FADE_OUT * SAMPLE_RATE as f32)).min(1.0);
             AMPLITUDE * envelope * (TAU * frequency * t).sin()
@@ -51,25 +57,161 @@ fn generate_measure(bpm: u32, beats: u32) -> Vec<f32> {
         let click = if beat == 0 { &tick } else { &tock };
         samples[start..start + click.len()].copy_from_slice(click);
     }
-
     samples
 }
 
-fn main() {
-    let args = Args::parse();
-    let samples = generate_measure(args.bpm, args.n_beats);
-    let stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
+struct App {
+    bpm: u32,
+    beats: u32,
+    playing: bool,
+    running: bool,
+    started_at: Instant,
+}
+
+impl App {
+    fn new(bpm: u32, beats: u32) -> Self {
+        Self {
+            bpm,
+            beats,
+            playing: true,
+            running: true,
+            started_at: Instant::now(),
+        }
+    }
+
+    fn current_beat(&self) -> u32 {
+        let elapsed = self.started_at.elapsed().as_secs_f64();
+        ((elapsed * self.bpm as f64 / 60.0) as u64 % self.beats as u64) as u32
+    }
+
+    fn handle_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Up => self.bpm = (self.bpm + 1).min(400),
+            KeyCode::Down => self.bpm = self.bpm.saturating_sub(1).max(1),
+            KeyCode::Right => self.beats = (self.beats + 1).min(32),
+            KeyCode::Left => self.beats = self.beats.saturating_sub(1).max(1),
+            KeyCode::Char(' ') => self.playing = !self.playing,
+            KeyCode::Char('q') | KeyCode::Esc => self.running = false,
+            _ => {}
+        }
+    }
+}
+
+fn draw(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    let outer = Block::default().title(" taktum ").borders(Borders::ALL);
+    let inner = outer.inner(area);
+    frame.render_widget(outer, area);
+
+    let layout = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(3),
+    ])
+    .split(inner);
+
+    let tempo = Paragraph::new(app.bpm.to_string())
+        .alignment(Alignment::Center)
+        .style(Style::default().add_modifier(Modifier::BOLD));
+    let current = app.current_beat();
+    let indicators = (0..app.beats)
+        .map(|beat| {
+            if app.playing && beat == current {
+                "●"
+            } else {
+                "○"
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let indicators = if indicators.chars().count() > inner.width as usize {
+        format!(
+            "Beat {} / {}",
+            if app.playing { current + 1 } else { 0 },
+            app.beats
+        )
+    } else {
+        indicators
+    };
+
+    frame.render_widget(tempo, layout[1]);
+    frame.render_widget(
+        Paragraph::new("BPM").alignment(Alignment::Center),
+        layout[2],
+    );
+    frame.render_widget(
+        Paragraph::new(indicators).alignment(Alignment::Center),
+        layout[4],
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} beats", app.beats)).alignment(Alignment::Center),
+        layout[5],
+    );
+    frame.render_widget(
+        Paragraph::new(if app.playing { "Playing" } else { "Stopped" })
+            .alignment(Alignment::Center),
+        layout[6],
+    );
+    frame.render_widget(
+        Paragraph::new("↑/↓ Tempo   ←/→ Beats   Space Start/Stop\nq / Esc Quit")
+            .alignment(Alignment::Center)
+            .block(Block::default().borders(Borders::TOP)),
+        layout[8],
+    );
+}
+
+fn update_audio(player: &Player, app: &mut App) {
+    player.clear();
+    if !app.playing {
+        return;
+    }
+    let samples = generate_measure(app.bpm, app.beats);
     let sound = SamplesBuffer::new(
         NonZeroU16::new(1).unwrap(),
         NonZeroU32::new(SAMPLE_RATE).unwrap(),
         samples,
     );
+    player.append(sound.repeat_infinite());
+    player.play();
+    app.started_at = Instant::now();
+}
 
-    stream.mixer().add(sound.repeat_infinite());
-    println!("{} BPM | {}/4 | Ctrl+C to stop", args.bpm, args.n_beats);
-
-    // Keep the audio stream alive; playback timing is controlled by audio samples.
-    loop {
-        thread::park();
+fn run(terminal: &mut DefaultTerminal, app: &mut App, player: &Player) -> io::Result<()> {
+    update_audio(player, app);
+    while app.running {
+        terminal.draw(|frame| draw(frame, app))?;
+        if event::poll(Duration::from_millis(16))?
+            && let Event::Key(key) = event::read()?
+        {
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                break;
+            }
+            let previous = (app.bpm, app.beats, app.playing);
+            app.handle_key(key.code);
+            if previous != (app.bpm, app.beats, app.playing) {
+                update_audio(player, app);
+            }
+        }
     }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let args = Args::parse();
+    let stream = DeviceSinkBuilder::open_default_sink().expect("Failed to open audio device");
+    let player = Player::connect_new(stream.mixer());
+    let mut app = App::new(args.bpm, args.n_beats);
+    let mut terminal = ratatui::init();
+    let result = run(&mut terminal, &mut app, &player);
+    ratatui::restore();
+    result
 }
