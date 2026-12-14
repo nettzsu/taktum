@@ -86,10 +86,10 @@ impl App {
 
     fn handle_key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Up => self.bpm = (self.bpm + 1).min(400),
-            KeyCode::Down => self.bpm = self.bpm.saturating_sub(1).max(1),
-            KeyCode::Right => self.beats = (self.beats + 1).min(32),
-            KeyCode::Left => self.beats = self.beats.saturating_sub(1).max(1),
+            KeyCode::Char('k') => self.bpm = (self.bpm + 1).min(400),
+            KeyCode::Char('j') => self.bpm = self.bpm.saturating_sub(1).max(1),
+            KeyCode::Char('l') => self.beats = (self.beats + 1).min(32),
+            KeyCode::Char('h') => self.beats = self.beats.saturating_sub(1).max(1),
             KeyCode::Char(' ') => self.playing = !self.playing,
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             _ => {}
@@ -159,7 +159,7 @@ fn draw(frame: &mut Frame, app: &App) {
         layout[6],
     );
     frame.render_widget(
-        Paragraph::new("↑/↓ Tempo   ←/→ Beats   Space Start/Stop\nq / Esc Quit")
+        Paragraph::new("j/k Tempo   h/l Beats   Space Start/Stop\nq / Esc Quit")
             .alignment(Alignment::Center)
             .block(Block::default().borders(Borders::TOP)),
         layout[8],
